@@ -27,9 +27,27 @@ def parse_int_list(raw):
     return values
 
 
+def _parse_limit(raw):
+    """解析上限录入，返回 (limit, 错误信息)；通过时错误信息为 None。"""
+    raw = raw.strip()
+    if not raw:
+        return None, "请填写本批新制模板上限（不小于 0 的整数）。"
+    if not _INT_RE.match(raw) or int(raw) < 0:
+        return None, "新制模板上限必须是不小于 0 的整数。"
+    return int(raw), None
+
+
 def _current_limit(app):
+    """已确认的新制上限；找不到（未确认过）时返回 None。
+
+    优先读 setting 表（跨重排、跨重启保留）；旧库尚未迁移出 setting
+    记录时，回退到最近一笔钻孔单/超限记录里的上限。绝不擅自用默认值。
+    """
+    val = db.get_setting(app, "limit_value")
+    if val is not None:
+        return int(val)
     run, _ = db.load_latest_run(app)
-    return run["limit_value"] if run else MAX_DOORS
+    return run["limit_value"] if run else None
 
 
 def _recompute(app, limit):
@@ -61,13 +79,38 @@ def _recompute(app, limit):
     return True
 
 
+def _flash_run(run, verb):
+    """按最新一笔 run 的状态提示出单/超限。"""
+    if run["status"] == "active":
+        flash(f"{verb}：最少新制 {run['min_new']} 副，"
+              f"未超过上限 {run['limit_value']} 副。", "ok")
+    else:
+        flash(f"{verb}：最少需新制 {run['min_new']} 副，"
+              f"超过上限 {run['limit_value']} 副，旧钻孔单已撤下；"
+              "已制模板保留。", "warn")
+
+
 @bp.route("/", methods=["GET"])
 def index():
-    door_rows = db.load_doors(current_app)
-    templates = db.load_templates(current_app)
-    run, details = db.load_latest_run(current_app)
+    app = current_app
+    door_rows = db.load_doors(app)
+    templates = db.load_templates(app)
+    run, details = db.load_latest_run(app)
+    limit_value = _current_limit(app)
+    need_limit = False
+    recovered = False
+    if door_rows:
+        if limit_value is None:
+            # 门批还在却找不到上限（上次重排中断等）：提示补填，
+            # 补填之前不出单也不报超限
+            need_limit = True
+        elif run is None or run["ledger_seq"] != db.ledger_seq(app):
+            # 上限还在，但钻孔结果缺失或对应旧台账：先标明待重排，
+            # 再按保存的上限和当前台账恢复出单或报超限
+            _recompute(app, limit_value)
+            run, details = db.load_latest_run(app)
+            recovered = True
     plan = json.loads(run["plan_json"]) if run and run["plan_json"] else None
-    limit_value = run["limit_value"] if run else MAX_DOORS
     return render_template(
         "index.html",
         door_rows=door_rows,
@@ -76,6 +119,8 @@ def index():
         details=details,
         plan=plan,
         limit_value=limit_value,
+        need_limit=need_limit,
+        recovered=recovered,
         max_doors=MAX_DOORS,
         max_height=MAX_HEIGHT,
     )
@@ -83,13 +128,9 @@ def index():
 
 @bp.route("/doors", methods=["POST"])
 def submit_doors():
-    limit_raw = request.form.get("limit", "").strip()
-    if not _INT_RE.match(limit_raw):
-        flash("新制模板上限必须是不小于 0 的整数。", "error")
-        return redirect(url_for("main.index"))
-    limit = int(limit_raw)
-    if limit < 0:
-        flash("新制模板上限不能为负数。", "error")
+    limit, err = _parse_limit(request.form.get("limit", ""))
+    if err:
+        flash(err, "error")
         return redirect(url_for("main.index"))
 
     doors = []
@@ -127,16 +168,28 @@ def submit_doors():
             flash(msg, "error")
         return redirect(url_for("main.index"))
 
-    db.replace_doors(current_app, doors)
-    had_run = _recompute(current_app, limit)
-    if had_run:
+    # 门批与确认的上限同一事务落库，随后的重排即使中断上限也在
+    db.replace_doors(current_app, doors, limit)
+    if _recompute(current_app, limit):
         run, _ = db.load_latest_run(current_app)
-        if run["status"] == "active":
-            flash(f"已重排并出单：最少新制 {run['min_new']} 副，"
-                  f"未超过上限 {limit} 副。", "ok")
-        else:
-            flash(f"最少需新制 {run['min_new']} 副，超过上限 {limit} 副，"
-                  "旧钻孔单已撤下；已制模板保留。", "warn")
+        _flash_run(run, "已重排并出单" if run["status"] == "active"
+                   else "重排完成")
+    return redirect(url_for("main.index"))
+
+
+@bp.route("/limit", methods=["POST"])
+def set_limit():
+    """补填/改填新制上限：保存后立即按当前门批与台账重排。"""
+    limit, err = _parse_limit(request.form.get("limit", ""))
+    if err:
+        flash(err, "error")
+        return redirect(url_for("main.index"))
+    db.set_setting(current_app, "limit_value", limit)
+    flash(f"已确认本批新制模板上限为 {limit} 副。", "ok")
+    if _recompute(current_app, limit):
+        run, _ = db.load_latest_run(current_app)
+        _flash_run(run, "按确认的上限恢复出单" if run["status"] == "active"
+                   else "按确认的上限重排")
     return redirect(url_for("main.index"))
 
 
@@ -162,16 +215,19 @@ def add_template():
         flash(f"登记失败：{exc}", "error")
         return redirect(url_for("main.index"))
 
-    flash(f"已登记已制模板「{name}」刻度 ({a}, {b})，按原刻度保存并重排。",
-          "ok")
-    if _recompute(current_app, _current_limit(current_app)):
-        run, _ = db.load_latest_run(current_app)
-        if run["status"] == "active":
-            flash(f"恢复出单：最少新制 {run['min_new']} 副，"
-                  f"在上限 {run['limit_value']} 副以内。", "ok")
-        else:
-            flash(f"仍超限：最少需新制 {run['min_new']} 副，"
-                  f"上限 {run['limit_value']} 副。", "warn")
+    limit = _current_limit(current_app)
+    if limit is None:
+        # 上限未确认：台账照常登记，但暂不重排，等木工补填上限
+        flash(f"已登记已制模板「{name}」刻度 ({a}, {b})，按原刻度保存。"
+              "尚未确认本批新制上限：暂不重排，补填上限后再出单或报超限。",
+              "warn")
+    else:
+        flash(f"已登记已制模板「{name}」刻度 ({a}, {b})，按原刻度保存并重排。",
+              "ok")
+        if _recompute(current_app, limit):
+            run, _ = db.load_latest_run(current_app)
+            _flash_run(run, "恢复出单" if run["status"] == "active"
+                       else "仍超限")
     return redirect(url_for("main.index"))
 
 
@@ -181,14 +237,18 @@ def remove_template(template_id):
     if tpl is None:
         flash("该模板不存在。", "error")
         return redirect(url_for("main.index"))
+    # 先取上限：删除会清空 run 表，但 setting 里的已确认上限不受影响
     limit = _current_limit(current_app)
     db.delete_template(current_app, template_id)
-    flash(f"已删除已制模板「{tpl.name}」({tpl.a}, {tpl.b}) 并重排。", "ok")
-    if _recompute(current_app, limit):
-        run, _ = db.load_latest_run(current_app)
-        if run["status"] == "active":
-            flash(f"重排后出单：最少新制 {run['min_new']} 副。", "ok")
-        else:
-            flash(f"重排后超限：最少需新制 {run['min_new']} 副，"
-                  f"上限 {run['limit_value']} 副，钻孔单已撤下。", "warn")
+    if limit is None:
+        # 上限未确认：台账照常删除，但暂不重排，等木工补填上限
+        flash(f"已删除已制模板「{tpl.name}」({tpl.a}, {tpl.b})。"
+              "尚未确认本批新制上限：暂不重排，补填上限后再出单或报超限。",
+              "warn")
+    else:
+        flash(f"已删除已制模板「{tpl.name}」({tpl.a}, {tpl.b}) 并重排。", "ok")
+        if _recompute(current_app, limit):
+            run, _ = db.load_latest_run(current_app)
+            _flash_run(run, "重排后出单" if run["status"] == "active"
+                       else "重排后超限")
     return redirect(url_for("main.index"))

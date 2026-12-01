@@ -35,6 +35,21 @@
    任何登记/删除后立即按当前门批与上限重排——可从超限状态恢复出单。
 4. 修改任意门孔位重新提交同样触发重排；旧单先撤下再落新单。
 
+## 上限的保存与中断恢复
+
+上限一旦确认就写进 SQLite 的 `setting` 表（随门批同一事务落库），不再只
+存在会被清空的钻孔单（`run` 表）里；`setting` 里另存台账版本号
+（`ledger_seq`），每笔钻孔结果记录自己按哪个台账版本算出。因此：
+
+- **重排中断**（如删除唯一配套模板后进程重启）：已确认的上限仍能从原卷
+  读回。首页发现钻孔结果缺失或对应旧台账时，先标明「待重排」，再按保存
+  的上限和当前台账自动恢复出单或报超限——不会把上限当成默认值 12。
+- **旧库迁移**：启动时自动补建 `setting` 表与 `run.ledger_seq` 列。旧库
+  还留有钻孔单或超限记录时，取最近一笔的上限作为已确认上限。
+- **找不到上限**（门批还在、记录全无）：首页提示补填上限。补填之前台账
+  照常登记/删除模板，但不出单也不报超限；木工在首页补填（或重新提交
+  门批时填写）后立即按当前台账出单或报超限。
+
 ## 启动（Docker Compose）
 
 ```bash
@@ -49,16 +64,16 @@ SQLite 数据库位于容器内 `/app/data/app.db`，通过命名卷 `db-data` �
 
 ```bash
 pip install -r requirements.txt
-python -m unittest discover -s tests -v          # 29 个单测/端到端测试
-python tests/smoke_http.py <数据库路径>          # 对运行中的 gunicorn 冒烟
+python -m unittest discover -s tests -v          # 34 个单测/端到端测试
+python tests/smoke_http.py <数据库路径>          # 对运行中的 gunicorn 冒烟（8 组检查）
 ```
 
 ## 目录
 
 ```
 app/solver.py       纯算法：校验、靠端换算、位掩码 DP
-app/db.py           SQLite 建表与 CRUD
-app/views.py        表单解析、重排编排、路由
+app/db.py           SQLite 建表与 CRUD（含 setting 表与旧库迁移）
+app/views.py        表单解析、重排编排、中断恢复、路由
 app/templates/      单页界面
 tests/              算法对拍 + Flask 端到端 + HTTP 冒烟
 Dockerfile, docker-compose.yml, requirements.txt
@@ -66,5 +81,12 @@ Dockerfile, docker-compose.yml, requirements.txt
 
 ## 已验证与未完成
 
-见交付说明；核心限制：运行环境未安装 Docker，容器配置仅做静态核对，
-未能在本机实际 `docker compose up`。
+已验证：34 个单元/端到端测试全部通过；用与 Dockerfile 相同的 gunicorn
+命令（2 worker）对同一 SQLite 数据文件做了首页实测，覆盖：上限 0 下删除
+唯一配套模板时重排中断、重启后登记不配套模板（保持超限、不出单）、旧库
+（无 setting 表/无 ledger_seq 列）迁移取最近一笔上限、门批在但找不到上限
+时的补填流程（补填前台账照常登记/删除、不出单）。
+
+未完成：本机无 docker 命令，`docker compose up` 未能在本机实际执行；
+Dockerfile 与 docker-compose.yml 仅做静态核对（镜像、依赖、入口命令、
+端口与命名卷挂载均未改动，沿用原有配置）。

@@ -42,6 +42,24 @@
   {% endfor %}
 {% endwith %}
 
+{% if need_limit %}
+<div class="banner-withdrawn">
+  <strong>待补填新制上限</strong> —— 门批数据在库，但未找到已确认的新制模板上限
+  （上次重排可能被中断）。补填之前不出单、不报超限；下方台账可照常登记/删除模板。
+  <form method="post" action="{{ url_for('main.set_limit') }}"
+        style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <label>本批允许新制模板上限：</label>
+    <input type="number" min="0" max="{{ max_doors }}" name="limit" required style="width:90px"> 副
+    <button type="submit">保存上限并重排</button>
+  </form>
+</div>
+{% elif recovered %}
+<div class="flash warn">
+  <strong>已自动重排</strong> —— 检测到钻孔结果缺失或对应旧台账（待重排），
+  已按保存的上限 {{ limit_value }} 副与当前台账恢复出单或报超限，结果如下。
+</div>
+{% endif %}
+
 {% if run %}
   {% if run.status == 'active' %}
   <div class="banner-active">
@@ -83,8 +101,10 @@
   </table>
   <p style="margin-top:10px">
     本批允许新制模板上限：
-    <input type="number" min="0" max="{{ max_doors }}" name="limit" value="{{ limit_value }}" style="width:90px"> 副
+    <input type="number" min="0" max="{{ max_doors }}" name="limit"
+           value="{{ limit_value if limit_value is not none else '' }}" required style="width:90px"> 副
     <button type="submit" style="margin-left:12px">重排 / 出单</button>
+    {% if limit_value is none %}<span class="muted">上限未确认，请填写后再提交。</span>{% endif %}
   </p>
 </form>
 
@@ -134,6 +154,12 @@
 <div class="card">
   <p style="margin:0">本批最少需新制 <strong>{{ run.min_new }}</strong> 副模板，超过上限 {{ run.limit_value }} 副，
   旧单已撤下、不出钻孔清单。可在下方登记已制模板（按原刻度），或回到 ① 修改孔位/提高上限后重新提交。</p>
+</div>
+{% elif need_limit %}
+<h2>② 钻孔单</h2>
+<div class="card">
+  <p style="margin:0">待补填新制上限：上限确认前不出单、不报超限。请在上方补填上限，
+  或在 ① 重新提交门批时一并填写；台账登记/删除不受影响。</p>
 </div>
 {% endif %}
 

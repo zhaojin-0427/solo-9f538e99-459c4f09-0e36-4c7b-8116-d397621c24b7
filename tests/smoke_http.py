@@ -1,17 +1,22 @@
 """对运行中的 gunicorn 服务做端到端冒烟（curl + sqlite3 模块核对）。"""
 
 import http.cookiejar
+import os
 import sqlite3
 import sys
 import urllib.parse
 import urllib.request
 
-BASE = "http://127.0.0.1:8123"
+BASE = os.environ.get("SMOKE_BASE", "http://127.0.0.1:8123")
 
 # flash 消息依赖 session cookie，opener 需带 cookie jar
 _COOKIE_JAR = http.cookiejar.CookieJar()
 _OPENER = urllib.request.build_opener(
     urllib.request.HTTPCookieProcessor(_COOKIE_JAR))
+
+
+def get(path):
+    return _OPENER.open(BASE + path).read().decode()
 
 
 def post(path, fields):
@@ -42,6 +47,22 @@ def latest(db_path):
     tpls = conn.execute("SELECT id, name, a, b FROM template").fetchall()
     conn.close()
     return run, details, tpls
+
+
+def sql(db_path, *statements):
+    """直接改库，模拟「重排中断」等应用外状态。"""
+    conn = sqlite3.connect(db_path)
+    for stmt in statements:
+        conn.execute(stmt)
+    conn.commit()
+    conn.close()
+
+
+def run_count(db_path):
+    conn = sqlite3.connect(db_path)
+    n = conn.execute("SELECT COUNT(*) FROM run").fetchone()[0]
+    conn.close()
+    return n
 
 
 def main(db_path):
@@ -97,6 +118,46 @@ def main(db_path):
     run2, _, _ = latest(db_path)
     assert run2["min_new"] == 2  # 仍是上一次的 run
     print("[5] 非法录入被拒 OK，历史 run 未被覆盖")
+
+    # 6) 上限 0：登记配套模板后出单（无需新制）；随后模拟
+    #    「删除唯一配套模板时重排中断」——run 已清空、模板已删、上限须还在
+    html = post("/templates", {"name": "T-02", "a": "35", "b": "760"})
+    html = doors([("门A", 800, "35", "760")], 0)
+    run, details, tpls = latest(db_path)
+    assert run["status"] == "active" and run["min_new"] == 0
+    sql(db_path,
+        "DELETE FROM run_door",
+        "DELETE FROM run",
+        "DELETE FROM template WHERE name = 'T-02'")
+    html = get("/")  # 首页按保存的上限 0 自动重排
+    assert "待重排" in html and "超限，钻孔单已撤下" in html
+    run, details, tpls = latest(db_path)
+    assert run["status"] == "withdrawn" and run["limit_value"] == 0
+    assert run["min_new"] == 1
+    print("[6] 上限0中断恢复 OK：按保存的上限 0 重排，超限撤单而非当成 12 出单")
+
+    # 7) 再登记一副不配套的模板 -> 仍超限，绝不开出需新制的钻孔单
+    html = post("/templates", {"name": "T-03", "a": "100", "b": "200"})
+    run, details, tpls = latest(db_path)
+    assert run["status"] == "withdrawn" and run["limit_value"] == 0
+    assert "当前钻孔单有效" not in html
+    print("[7] 不配套模板登记 OK：上限 0 仍超限，未开出需新制的钻孔单")
+
+    # 8) 旧库补填：run 与上限记录都没有（旧卷中断状态）-> 首页提示补填，
+    #    台账照常登记/删除但不出单；补填上限后恢复出单
+    sql(db_path,
+        "DELETE FROM run_door",
+        "DELETE FROM run",
+        "DELETE FROM setting WHERE key = 'limit_value'")
+    html = get("/")
+    assert "待补填新制上限" in html and "保存上限并重排" in html
+    html = post("/templates", {"name": "T-04", "a": "35", "b": "760"})
+    assert "暂不重排" in html and run_count(db_path) == 0
+    html = post("/limit", {"limit": "0"})
+    run, details, tpls = latest(db_path)
+    assert run["status"] == "active" and run["min_new"] == 0
+    assert run["limit_value"] == 0
+    print("[8] 旧库补填 OK：补填上限 0 后按当前台账恢复出单")
 
     print("ALL SMOKE CHECKS PASSED")
 
