@@ -1,0 +1,13 @@
+services:
+  web:
+    build: .
+    image: hinge-template-planner:latest
+    container_name: hinge-template-planner
+    ports:
+      - "8000:8000"
+    volumes:
+      - db-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  db-data:

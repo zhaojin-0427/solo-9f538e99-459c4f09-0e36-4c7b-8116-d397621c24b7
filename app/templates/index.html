@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>暗铰链杯孔钻孔模板规划</title>
+<style>
+  :root { --line:#d0d7de; --bg:#f6f8fa; --red:#cf222e; --green:#1a7f37; --amber:#9a6700; }
+  * { box-sizing: border-box; }
+  body { font-family: "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+         margin: 0; padding: 24px; color:#1f2328; background:#fff; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 24px 0 8px; border-left:4px solid #0969da; padding-left:8px; }
+  .sub { color:#57606a; font-size: 13px; margin-bottom: 16px; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; background:var(--bg); }
+  table { border-collapse: collapse; width:100%; font-size: 13px; background:#fff; }
+  th, td { border:1px solid var(--line); padding:6px 8px; text-align:left; }
+  th { background:#eaeef2; }
+  input[type=text], input[type=number] { width:100%; padding:4px 6px; border:1px solid var(--line); border-radius:6px; font-size:13px; }
+  button { padding:7px 16px; border:0; border-radius:6px; background:#0969da; color:#fff; font-size:14px; cursor:pointer; }
+  button.danger { background:var(--red); padding:3px 10px; font-size:12px; }
+  .flash { padding:8px 12px; border-radius:6px; margin:6px 0; font-size:13px; }
+  .flash.error { background:#ffebe9; color:var(--red); border:1px solid #ff818266; }
+  .flash.ok { background:#dafbe1; color:var(--green); border:1px solid #4ac26b66; }
+  .flash.warn { background:#fff8c5; color:var(--amber); border:1px solid #d4a72c66; }
+  .banner-active { border-left:6px solid var(--green); background:#dafbe1; padding:10px 14px; border-radius:6px; margin-bottom:12px; }
+  .banner-withdrawn { border-left:6px solid var(--red); background:#ffebe9; padding:10px 14px; border-radius:6px; margin-bottom:12px; }
+  .tag-new { background:#ddf4ff; color:#0969da; border:1px solid #54aeff66; border-radius:10px; padding:1px 8px; font-size:12px; }
+  .tag-made { background:#fbefff; color:#8250df; border:1px solid #a869f066; border-radius:10px; padding:1px 8px; font-size:12px; }
+  .muted { color:#57606a; font-size:12px; }
+  .nowrap { white-space:nowrap; }
+  code { background:#eaeef2; padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<h1>暗铰链杯孔钻孔模板规划</h1>
+<div class="sub">每批最多 {{ max_doors }} 扇门；门高与孔位均为整毫米，门孔位从门顶起量；模板两孔刻度从靠模端起量。改孔位或登记/删除已制模板后自动重排。</div>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% for category, message in messages %}
+    <div class="flash {{ category }}">{{ message }}</div>
+  {% endfor %}
+{% endwith %}
+
+{% if run %}
+  {% if run.status == 'active' %}
+  <div class="banner-active">
+    <strong>当前钻孔单有效</strong>（{{ run.created_at }}）—— 新制上限 {{ run.limit_value }} 副，本单新制
+    <strong>{{ run.min_new }}</strong> 副。
+  </div>
+  {% else %}
+  <div class="banner-withdrawn">
+    <strong>超限，钻孔单已撤下</strong>（{{ run.created_at }}）—— 上限 {{ run.limit_value }} 副，最少需新制
+    <strong>{{ run.min_new }}</strong> 副。登记已制模板或调整孔位/上限后将自动重新出单；已制模板全部保留。
+  </div>
+  {% endif %}
+{% endif %}
+
+<h2>① 门批录入（{{ max_doors }} 行以内，空行自动忽略）</h2>
+<form method="post" action="{{ url_for('main.submit_doors') }}">
+  <table>
+    <thead>
+      <tr>
+        <th style="width:40px">#</th>
+        <th style="width:130px">门编号</th>
+        <th style="width:110px">门高 H (mm)</th>
+        <th>上杯孔候选位（门顶起量，1～8 个，逗号/空格分隔）</th>
+        <th>下杯孔候选位（门顶起量，1～8 个，逗号/空格分隔）</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for i in range(1, max_doors + 1) %}
+      {% set d = door_rows[i-1] if i-1 < door_rows|length else None %}
+      <tr>
+        <td>{{ i }}</td>
+        <td><input type="text" name="label_{{ i }}" value="{{ d.label if d else '' }}" placeholder="门{{ i }}"></td>
+        <td><input type="number" min="1" max="{{ max_height }}" name="height_{{ i }}" value="{{ d.height if d else '' }}"></td>
+        <td><input type="text" name="uppers_{{ i }}" value="{{ d.uppers if d else '' }}" placeholder="例：35, 40"></td>
+        <td><input type="text" name="lowers_{{ i }}" value="{{ d.lowers if d else '' }}" placeholder="例：660, 700"></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p style="margin-top:10px">
+    本批允许新制模板上限：
+    <input type="number" min="0" max="{{ max_doors }}" name="limit" value="{{ limit_value }}" style="width:90px"> 副
+    <button type="submit" style="margin-left:12px">重排 / 出单</button>
+  </p>
+</form>
+
+{% if run and run.status == 'active' %}
+<h2>② 钻孔单（有效）</h2>
+<div class="card">
+  <strong>新制模板钻孔清单（刻度从靠模端起量，a &lt; b）</strong>
+  <table style="margin-top:8px">
+    <thead><tr><th style="width:90px">新模板号</th><th>孔 a (mm)</th><th>孔 b (mm)</th></tr></thead>
+    <tbody>
+    {% for t in plan.new_templates %}
+      <tr><td><span class="tag-new">新{{ t.seq }}</span></td><td>{{ t.a }}</td><td>{{ t.b }}</td></tr>
+    {% else %}
+      <tr><td colspan="3" class="muted">无需新制，已制模板即可覆盖全部门。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <strong style="display:block;margin-top:14px">逐门施工说明</strong>
+  <table style="margin-top:8px">
+    <thead>
+      <tr>
+        <th>门</th><th>门高</th><th>使用模板</th><th>靠端</th>
+        <th>模板刻度 (a, b)</th><th>门上实际孔位（上杯孔, 下杯孔）</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for d in details %}
+      <tr>
+        <td>{{ d.label }}</td>
+        <td>{{ d.height }}</td>
+        <td>
+          {% if d.is_new %}<span class="tag-new">新{{ d.new_seq }}</span>
+          {% else %}<span class="tag-made">已制#{{ d.template_id }}</span>{% endif %}
+        </td>
+        <td class="nowrap">{{ '靠门顶' if d.orientation == 'top' else '靠门底' }}</td>
+        <td><code>({{ d.a }}, {{ d.b }})</code></td>
+        <td><code>({{ d.upper_pos }}, {{ d.lower_pos }})</code></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted" style="margin-bottom:0">校验提示：靠门底时实际孔位 = (H-b, H-a)；表中实际孔位均落在该门填写的候选位内。</p>
+</div>
+{% elif run and run.status == 'withdrawn' %}
+<h2>② 钻孔单</h2>
+<div class="card">
+  <p style="margin:0">本批最少需新制 <strong>{{ run.min_new }}</strong> 副模板，超过上限 {{ run.limit_value }} 副，
+  旧单已撤下、不出钻孔清单。可在下方登记已制模板（按原刻度），或回到 ① 修改孔位/提高上限后重新提交。</p>
+</div>
+{% endif %}
+
+<h2>③ 已制模板台账（SQLite，按原刻度保存）</h2>
+<div class="card">
+  <form method="post" action="{{ url_for('main.add_template') }}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <input type="text" name="name" placeholder="模板名称，如 T-01" style="width:160px" required>
+    <label class="muted">孔 a</label><input type="number" min="1" max="{{ max_height-1 }}" name="a" style="width:100px" required>
+    <label class="muted">孔 b</label><input type="number" min="1" max="{{ max_height-1 }}" name="b" style="width:100px" required>
+    <button type="submit">登记并重排</button>
+    <span class="muted">两孔顺序随意，保存时自动规整为 a &lt; b（从靠模端量）。</span>
+  </form>
+  <table style="margin-top:10px">
+    <thead><tr><th style="width:60px">编号</th><th>名称</th><th>孔 a</th><th>孔 b</th><th>登记时间</th><th style="width:80px">操作</th></tr></thead>
+    <tbody>
+    {% for t in templates %}
+      <tr>
+        <td>#{{ t.tid }}</td><td>{{ t.name }}</td><td>{{ t.a }}</td><td>{{ t.b }}</td>
+        <td class="muted">台账内</td>
+        <td>
+          <form method="post" action="{{ url_for('main.remove_template', template_id=t.tid) }}"
+                onsubmit="return confirm('删除已制模板 {{ t.name }}？删除后立即重排。');" style="margin:0">
+            <button type="submit" class="danger">删除</button>
+          </form>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">尚无已制模板。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+</body>
+</html>
